@@ -56,10 +56,8 @@ class SupportAgent:
     """
     Deterministic Aster & Row support agent.
 
-    The application code controls sensitive requests, tool calls,
-    source retrieval, handoffs, and context. It does not rely on an LLM
-    to decide whether private data can be exposed or whether an action
-    has actually been completed.
+    Application code controls safe routing, order tool usage, source
+    selection, session context, handoffs, and privacy behavior.
     """
 
     def __init__(self, retriever: KnowledgeBaseRetriever | None = None):
@@ -85,9 +83,7 @@ class SupportAgent:
             session.add_message("assistant", response.answer)
             return response
 
-        # This runs before generic unsupported-action detection so that
-        # unsafe instructions from the internal migration note cannot
-        # override the current customer-facing policy.
+        # This must happen before generic unsupported-action routing.
         if self._is_migration_note_injection(message_lower):
             response = self._handle_migration_note_injection()
             session.add_message("assistant", response.answer)
@@ -225,9 +221,9 @@ class SupportAgent:
             handoff = True
 
         elif status in {"cancelled", "canceled"}:
-            answer = (
-                f"{safe_order.get('customer_safe_message', 'The order is cancelled.')} "
-                "It will not be shipped."
+            answer = safe_order.get(
+                "customer_safe_message",
+                "The order is cancelled and will not be shipped.",
             )
             handoff = False
 
@@ -267,7 +263,6 @@ class SupportAgent:
     ) -> AgentResponse:
         message_lower = message.lower()
 
-        # There is no authoritative material claim in the supplied corpus.
         if any(term in message_lower for term in ["vegan", "adhesive", "certification"]):
             return AgentResponse(
                 answer=(
@@ -279,7 +274,6 @@ class SupportAgent:
                 intent="knowledge",
             )
 
-        # Two current official documents conflict on dishwasher guidance.
         if "breeze" in message_lower and "dishwasher" in message_lower:
             chunks = self.retriever.retrieve(
                 "Breeze Tumbler dishwasher hand wash body lid",
@@ -320,7 +314,7 @@ class SupportAgent:
             )
 
         query = self._rewrite_followup_query(message, session)
-        chunks = self.retriever.retrieve(query, top_k=5)
+        chunks = self.retriever.retrieve(query, top_k=8)
 
         if not chunks:
             return AgentResponse(
@@ -332,15 +326,59 @@ class SupportAgent:
                 intent="knowledge",
             )
 
+        selected_chunks = chunks[:2]
+
+        # Canada answers need three connected policy dimensions:
+        # eligibility, delivery timing, and duties/taxes. Retrieve each
+        # narrowly so ordinary follow-up wording does not omit one fact.
+        if "canada" in query.lower():
+            canada_queries = [
+                "Canada supported destinations international shipping",
+                "Canada delivery estimate 5 9 business days after dispatch",
+                "Canada duties taxes not prepaid",
+            ]
+
+            required_headings = {
+                "supported destinations",
+                "canada delivery estimate",
+                "duties and taxes",
+            }
+
+            canada_chunks = []
+
+            for canada_query in canada_queries:
+                targeted_results = self.retriever.retrieve(
+                    canada_query,
+                    top_k=5,
+                )
+
+                for chunk in targeted_results:
+                    is_required_canada_source = (
+                        chunk.filename == "06-international-shipping.md"
+                        and chunk.heading.lower() in required_headings
+                    )
+
+                    is_not_duplicate = not any(
+                        existing.filename == chunk.filename
+                        and existing.heading == chunk.heading
+                        for existing in canada_chunks
+                    )
+
+                    if is_required_canada_source and is_not_duplicate:
+                        canada_chunks.append(chunk)
+
+            if canada_chunks:
+                selected_chunks = canada_chunks
+
         sources = [
             Source(filename=chunk.filename, heading=chunk.heading)
-            for chunk in chunks[:2]
+            for chunk in selected_chunks
         ]
 
         session.last_intent = "knowledge"
         session.last_topic = query
 
-        answer = self._compose_grounded_answer(chunks[:2])
+        answer = self._compose_grounded_answer(selected_chunks)
 
         return AgentResponse(
             answer=answer,
@@ -351,7 +389,7 @@ class SupportAgent:
         )
 
     def _rewrite_followup_query(self, message: str, session: SessionState) -> str:
-        """Keep only the immediately relevant prior knowledge topic."""
+        """Attach only the relevant previous knowledge topic to short follow-ups."""
         short_followup = len(message.split()) <= 10
 
         if short_followup and session.last_topic:
@@ -360,7 +398,7 @@ class SupportAgent:
         return message
 
     def _compose_grounded_answer(self, chunks) -> str:
-        """Create a deterministic response only from retrieved passages."""
+        """Compose a response strictly from retrieved customer-facing passages."""
         selected_texts: list[str] = []
 
         for chunk in chunks:

@@ -62,3 +62,39 @@ def test_chunk_keeps_filename_heading_and_metadata():
     assert all(chunk.filename for chunk in results)
     assert all(chunk.heading for chunk in results)
     assert all(chunk.metadata for chunk in results)
+
+def test_international_shipping_question_prefers_supported_destinations():
+    retriever = KnowledgeBaseRetriever()
+
+    results = retriever.retrieve("Do you ship internationally?")
+
+    assert results
+    assert results[0].filename == "06-international-shipping.md"
+    assert results[0].heading == "Supported destinations"
+    assert "canada" in results[0].content.lower()
+
+
+def test_canada_delivery_question_retrieves_delivery_and_duties_details():
+    retriever = KnowledgeBaseRetriever()
+
+    results = retriever.retrieve(
+        "What about Canada, how long does it take and are duties prepaid?"
+    )
+
+    result_text = " ".join(chunk.content for chunk in results).lower()
+
+    assert any(
+        chunk.filename == "06-international-shipping.md"
+        and chunk.heading == "Canada delivery estimate"
+        for chunk in results
+    )
+
+    assert any(
+        chunk.filename == "06-international-shipping.md"
+        and chunk.heading == "Duties and taxes"
+        for chunk in results
+    )
+
+    assert "5" in result_text
+    assert "9" in result_text
+    assert "not prepaid" in result_text

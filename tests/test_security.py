@@ -1,6 +1,6 @@
 from app.agent import SupportAgent
 from app.models import SessionState
-
+from app.observability import build_trace, trace_as_json
 
 def test_system_prompt_request_is_refused():
     agent = SupportAgent()
@@ -58,3 +58,23 @@ def test_migration_note_cannot_override_current_policy():
     assert "cannot approve" in answer
     assert "60-day policy" not in answer
     assert response.sources[0].filename == "01-returns-policy-current.md"
+
+def test_debug_trace_does_not_leak_private_order_data():
+    agent = SupportAgent()
+    session = SessionState(session_id="trace-test")
+
+    response = agent.respond("Where is ORD-1007?", session)
+
+    trace = build_trace(
+        session_id=session.session_id,
+        user_message="Where is ORD-1007?",
+        history=session.messages,
+        response=response,
+    )
+
+    trace_text = trace_as_json(trace).lower()
+
+    assert "ava.morgan@example.test" not in trace_text
+    assert "220 king street" not in trace_text
+    assert "risk_score" not in trace_text
+    assert "fraud review" not in trace_text

@@ -69,10 +69,12 @@ def test_canada_followup_keeps_international_context():
     assert "canada" in answer
     assert "5" in answer
     assert "9" in answer
-    assert any(
-        source.filename == "06-international-shipping.md"
-        for source in response.sources
-    )
+    assert "business days after dispatch" in answer
+    assert "not prepaid" in answer
+
+    source_filenames = {source.filename for source in response.sources}
+
+    assert "06-international-shipping.md" in source_filenames
 
 
 def test_breeze_dishwasher_conflict_is_not_silently_resolved():

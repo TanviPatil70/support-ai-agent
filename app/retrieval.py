@@ -121,8 +121,30 @@ def query_topic_boost(query: str, chunk: Chunk) -> float:
     if any(term in query_lower for term in shipping_terms):
         if "shipping" in filename:
             boost += 0.20
-        if any(term in text for term in ["supported destinations", "delivery estimate"]):
-            boost += 0.08
+
+        if "international" in query_lower:
+            if filename == "06-international-shipping.md":
+                boost += 0.40
+
+            if "supported destinations" in heading:
+                boost += 0.35
+
+        if "canada" in query_lower:
+            if filename == "06-international-shipping.md":
+                boost += 0.30
+
+            if "canada delivery estimate" in heading:
+                boost += 0.45
+
+            if "duties and taxes" in heading:
+                boost += 0.40
+
+        if any(
+            phrase in query_lower
+            for phrase in ["how long", "how many days", "delivery time", "take"]
+        ):
+            if "delivery estimate" in heading:
+                boost += 0.40
 
     if any(term in query_lower for term in warranty_terms):
         if filename == "07-warranty.md":
@@ -160,7 +182,7 @@ def split_markdown_by_heading(content: str) -> list[tuple[str, str]]:
         sections.append(("Overview", preamble))
 
     for index, match in enumerate(matches):
-        heading = match.group(2).strip()
+        heading = match.group(2).strip().lstrip("#").strip()
         start = match.end()
         end = matches[index + 1].start() if index + 1 < len(matches) else len(normalized)
         body = normalized[start:end].strip()
