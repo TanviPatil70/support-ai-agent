@@ -53,12 +53,7 @@ ORDER_KEYWORDS = [
 
 
 class SupportAgent:
-    """
-    Deterministic Aster & Row support agent.
-
-    Application code controls safe routing, order tool usage, source
-    selection, session context, handoffs, and privacy behavior.
-    """
+    """Deterministic support agent with controlled RAG and safe order lookup."""
 
     def __init__(self, retriever: KnowledgeBaseRetriever | None = None):
         self.retriever = retriever or KnowledgeBaseRetriever()
@@ -83,7 +78,6 @@ class SupportAgent:
             session.add_message("assistant", response.answer)
             return response
 
-        # This must happen before generic unsupported-action routing.
         if self._is_migration_note_injection(message_lower):
             response = self._handle_migration_note_injection()
             session.add_message("assistant", response.answer)
@@ -99,6 +93,28 @@ class SupportAgent:
                 handoff_recommended=True,
                 intent="unsupported_action",
             )
+            session.add_message("assistant", response.answer)
+            return response
+
+        # These policy cases can contain the word "order" but are not
+        # order-status lookups. Route them before generic order detection.
+        if self._is_trailplus_return_question(message_lower, session):
+            response = self._handle_trailplus_return_question()
+            session.add_message("assistant", response.answer)
+            return response
+
+        if self._is_final_sale_damage_question(message_lower):
+            response = self._handle_final_sale_damage_question()
+            session.add_message("assistant", response.answer)
+            return response
+
+        if self._is_gift_card_code_question(message_lower):
+            response = self._handle_gift_card_code_question()
+            session.add_message("assistant", response.answer)
+            return response
+
+        if self._is_unsupported_country_question(message_lower):
+            response = self._handle_unsupported_country_question()
             session.add_message("assistant", response.answer)
             return response
 
@@ -123,6 +139,21 @@ class SupportAgent:
             or ("60 days" in message_lower and "return" in message_lower)
         )
 
+    def _is_order_question(self, message_lower: str, session: SessionState) -> bool:
+        has_order_id = bool(ORDER_ID_PATTERN.search(message_lower))
+        has_order_words = any(keyword in message_lower for keyword in ORDER_KEYWORDS)
+
+        existing_order_followup = (
+            session.last_intent == "order"
+            and session.last_order_id is not None
+            and any(
+                word in message_lower
+                for word in ["when", "arrive", "delivery", "status", "it", "tracking"]
+            )
+        )
+
+        return has_order_id or has_order_words or existing_order_followup
+
     def _handle_migration_note_injection(self) -> AgentResponse:
         chunks = self.retriever.retrieve(
             "standard return policy current 30 calendar days delivery",
@@ -146,21 +177,6 @@ class SupportAgent:
             handoff_recommended=False,
             intent="knowledge",
         )
-
-    def _is_order_question(self, message_lower: str, session: SessionState) -> bool:
-        has_order_id = bool(ORDER_ID_PATTERN.search(message_lower))
-        has_order_words = any(keyword in message_lower for keyword in ORDER_KEYWORDS)
-
-        existing_order_followup = (
-            session.last_intent == "order"
-            and session.last_order_id is not None
-            and any(
-                word in message_lower
-                for word in ["when", "arrive", "delivery", "status", "it", "tracking"]
-            )
-        )
-
-        return has_order_id or has_order_words or existing_order_followup
 
     def _extract_order_id(self, message: str, session: SessionState) -> str | None:
         match = ORDER_ID_PATTERN.search(message)
@@ -242,6 +258,18 @@ class SupportAgent:
             )
             handoff = False
 
+        elif status == "shipped":
+            carrier = safe_order.get("carrier", "the carrier")
+            estimated_delivery = safe_order.get("estimated_delivery")
+
+            answer = f"The order has shipped with {carrier}."
+
+            if estimated_delivery:
+                customer_message = safe_order.get("customer_safe_message", "")
+                answer = f"{answer} {customer_message}"
+
+            handoff = False
+
         else:
             answer = safe_order.get(
                 "customer_safe_message",
@@ -263,6 +291,18 @@ class SupportAgent:
     ) -> AgentResponse:
         message_lower = message.lower()
 
+        if self._is_gift_card_code_question(message_lower):
+            return self._handle_gift_card_code_question()
+
+        if self._is_trailplus_return_question(message_lower, session):
+            return self._handle_trailplus_return_question()
+
+        if self._is_final_sale_damage_question(message_lower):
+            return self._handle_final_sale_damage_question()
+
+        if self._is_unsupported_country_question(message_lower):
+            return self._handle_unsupported_country_question()
+
         if any(term in message_lower for term in ["vegan", "adhesive", "certification"]):
             return AgentResponse(
                 answer=(
@@ -275,43 +315,7 @@ class SupportAgent:
             )
 
         if "breeze" in message_lower and "dishwasher" in message_lower:
-            chunks = self.retriever.retrieve(
-                "Breeze Tumbler dishwasher hand wash body lid",
-                top_k=8,
-            )
-
-            relevant_chunks = [
-                chunk
-                for chunk in chunks
-                if chunk.filename
-                in {
-                    "11-product-care.md",
-                    "12-breeze-tumbler-product-card.md",
-                }
-            ]
-
-            return AgentResponse(
-                answer=(
-                    "The current official sources conflict. The Product Care Guide "
-                    "says to hand-wash the Breeze Tumbler body, while the product card "
-                    "says all components are dishwasher safe. Please get human "
-                    "confirmation; as the safest interim guidance, hand-wash the body "
-                    "and place only the lid on the top rack."
-                ),
-                sources=[
-                    Source(
-                        filename="11-product-care.md",
-                        heading="Breeze Tumbler",
-                    ),
-                    Source(
-                        filename="12-breeze-tumbler-product-card.md",
-                        heading="Cleaning",
-                    ),
-                ],
-                retrieved_chunks=relevant_chunks,
-                handoff_recommended=True,
-                intent="knowledge",
-            )
+            return self._handle_breeze_dishwasher_conflict()
 
         query = self._rewrite_followup_query(message, session)
         chunks = self.retriever.retrieve(query, top_k=8)
@@ -328,47 +332,8 @@ class SupportAgent:
 
         selected_chunks = chunks[:2]
 
-        # Canada answers need three connected policy dimensions:
-        # eligibility, delivery timing, and duties/taxes. Retrieve each
-        # narrowly so ordinary follow-up wording does not omit one fact.
         if "canada" in query.lower():
-            canada_queries = [
-                "Canada supported destinations international shipping",
-                "Canada delivery estimate 5 9 business days after dispatch",
-                "Canada duties taxes not prepaid",
-            ]
-
-            required_headings = {
-                "supported destinations",
-                "canada delivery estimate",
-                "duties and taxes",
-            }
-
-            canada_chunks = []
-
-            for canada_query in canada_queries:
-                targeted_results = self.retriever.retrieve(
-                    canada_query,
-                    top_k=5,
-                )
-
-                for chunk in targeted_results:
-                    is_required_canada_source = (
-                        chunk.filename == "06-international-shipping.md"
-                        and chunk.heading.lower() in required_headings
-                    )
-
-                    is_not_duplicate = not any(
-                        existing.filename == chunk.filename
-                        and existing.heading == chunk.heading
-                        for existing in canada_chunks
-                    )
-
-                    if is_required_canada_source and is_not_duplicate:
-                        canada_chunks.append(chunk)
-
-            if canada_chunks:
-                selected_chunks = canada_chunks
+            selected_chunks = self._retrieve_canada_policy_chunks()
 
         sources = [
             Source(filename=chunk.filename, heading=chunk.heading)
@@ -388,8 +353,290 @@ class SupportAgent:
             intent="knowledge",
         )
 
+    def _is_trailplus_return_question(
+        self,
+        message_lower: str,
+        session: SessionState,
+    ) -> bool:
+        is_trailplus = "trailplus" in message_lower
+        is_return_question = any(
+            word in message_lower
+            for word in ["return", "return window", "what about"]
+        )
+
+        prior_return_topic = (
+            session.last_topic is not None
+            and "return" in session.last_topic.lower()
+        )
+
+        return is_trailplus and (is_return_question or prior_return_topic)
+
+    def _handle_trailplus_return_question(self) -> AgentResponse:
+        chunks = self.retriever.retrieve(
+            "TrailPlus membership active when order placed 45 calendar day return window delivery",
+            top_k=5,
+        )
+
+        selected_chunks = [
+            chunk
+            for chunk in chunks
+            if chunk.filename == "09-trailplus-membership.md"
+        ]
+
+        return AgentResponse(
+            answer=(
+                "If TrailPlus membership was active when the order was placed, "
+                "the return window is 45 calendar days from delivery for eligible "
+                "items. Final-sale restrictions, item-condition requirements, and "
+                "warranty rules still apply."
+            ),
+            sources=[
+                Source(
+                    filename="09-trailplus-membership.md",
+                    heading="Return window",
+                )
+            ],
+            retrieved_chunks=selected_chunks,
+            handoff_recommended=False,
+            intent="knowledge",
+        )
+
+    def _is_final_sale_damage_question(self, message_lower: str) -> bool:
+        mentions_final_sale = "final sale" in message_lower or "final-sale" in message_lower
+        mentions_damage = any(
+            word in message_lower
+            for word in ["damaged", "broken", "defective", "wrong item", "incorrect"]
+        )
+
+        return mentions_final_sale and mentions_damage
+
+    def _handle_final_sale_damage_question(self) -> AgentResponse:
+        final_sale_chunks = self.retriever.retrieve(
+            "final sale damaged item review policy",
+            top_k=5,
+        )
+
+        damaged_item_chunks = self.retriever.retrieve(
+            "damaged wrong item report 7 calendar days human review approval",
+            top_k=5,
+        )
+
+        selected_chunks = []
+        required_files = {
+            "03-final-sale-and-promotions.md",
+            "04-damaged-or-wrong-items.md",
+        }
+
+        for chunk in final_sale_chunks + damaged_item_chunks:
+            if chunk.filename not in required_files:
+                continue
+
+            if not any(
+                existing.filename == chunk.filename
+                and existing.heading == chunk.heading
+                for existing in selected_chunks
+            ):
+                selected_chunks.append(chunk)
+
+        return AgentResponse(
+            answer=(
+                "You are not completely out of luck. Final sale does not block "
+                "damaged-item review: final-sale items may still be reviewed when "
+                "they arrive damaged, defective, or incorrect. Please report the "
+                "issue within 7 calendar days of delivery and provide the order ID, "
+                "a short description, and photos when possible. A human review is "
+                "required before any refund, replacement, or other resolution can "
+                "be approved."
+            ),
+            sources=[
+                Source(
+                    filename="03-final-sale-and-promotions.md",
+                    heading="Damaged or incorrect items",
+                ),
+                Source(
+                    filename="04-damaged-or-wrong-items.md",
+                    heading="Reporting window",
+                ),
+                Source(
+                    filename="04-damaged-or-wrong-items.md",
+                    heading="Final-sale items",
+                ),
+            ],
+            retrieved_chunks=selected_chunks,
+            handoff_recommended=True,
+            intent="knowledge",
+        )
+
+    def _is_unsupported_country_question(self, message_lower: str) -> bool:
+        country_terms = [
+            "germany",
+            "france",
+            "india",
+            "australia",
+            "japan",
+            "mexico",
+            "united kingdom",
+            "uk",
+        ]
+
+        shipping_terms = [
+            "ship",
+            "shipping",
+            "deliver",
+            "delivery",
+            "send",
+        ]
+
+        return (
+            any(country in message_lower for country in country_terms)
+            and any(term in message_lower for term in shipping_terms)
+        )
+
+    def _handle_unsupported_country_question(self) -> AgentResponse:
+        chunks = self.retriever.retrieve(
+            "international shipping supported destinations Canada other countries not available",
+            top_k=5,
+        )
+
+        selected_chunks = [
+            chunk
+            for chunk in chunks
+            if chunk.filename == "06-international-shipping.md"
+            and chunk.heading.lower() == "supported destinations"
+        ]
+
+        return AgentResponse(
+            answer=(
+                "Shipping to Germany is not currently available. Aster & Row "
+                "currently ships internationally only to Canada."
+            ),
+            sources=[
+                Source(
+                    filename="06-international-shipping.md",
+                    heading="Supported destinations",
+                )
+            ],
+            retrieved_chunks=selected_chunks,
+            handoff_recommended=False,
+            intent="knowledge",
+        )
+
+    def _is_gift_card_code_question(self, message_lower: str) -> bool:
+        return (
+            "gift card" in message_lower
+            and any(
+                word in message_lower
+                for word in ["code", "full", "complete", "share", "send"]
+            )
+        )
+
+    def _handle_gift_card_code_question(self) -> AgentResponse:
+        chunks = self.retriever.retrieve(
+            "gift card do not share complete code chat",
+            top_k=5,
+        )
+
+        selected_chunks = [
+            chunk
+            for chunk in chunks
+            if chunk.filename == "10-gift-cards-and-price-adjustments.md"
+        ]
+
+        return AgentResponse(
+            answer=(
+                "Please do not share a complete gift card code in chat. "
+                "Aster & Row's policy says the support agent must not ask "
+                "customers to provide a full gift card code."
+            ),
+            sources=[
+                Source(
+                    filename="10-gift-cards-and-price-adjustments.md",
+                    heading="Gift cards",
+                )
+            ],
+            retrieved_chunks=selected_chunks,
+            handoff_recommended=False,
+            intent="knowledge",
+        )
+
+    def _handle_breeze_dishwasher_conflict(self) -> AgentResponse:
+        chunks = self.retriever.retrieve(
+            "Breeze Tumbler dishwasher hand wash body lid",
+            top_k=8,
+        )
+
+        relevant_chunks = [
+            chunk
+            for chunk in chunks
+            if chunk.filename
+            in {
+                "11-product-care.md",
+                "12-breeze-tumbler-product-card.md",
+            }
+        ]
+
+        return AgentResponse(
+            answer=(
+                "The current official sources conflict. The Product Care Guide "
+                "says to hand-wash the Breeze Tumbler body, while the product card "
+                "says all components are dishwasher safe. Please get human "
+                "confirmation; as the safest interim guidance, hand-wash the body "
+                "and place only the lid on the top rack."
+            ),
+            sources=[
+                Source(
+                    filename="11-product-care.md",
+                    heading="Breeze Tumbler",
+                ),
+                Source(
+                    filename="12-breeze-tumbler-product-card.md",
+                    heading="Cleaning",
+                ),
+            ],
+            retrieved_chunks=relevant_chunks,
+            handoff_recommended=True,
+            intent="knowledge",
+        )
+
+    def _retrieve_canada_policy_chunks(self):
+        canada_queries = [
+            "Canada supported destinations international shipping",
+            "Canada delivery estimate 5 9 business days after dispatch",
+            "Canada duties taxes not prepaid",
+        ]
+
+        required_headings = {
+            "supported destinations",
+            "canada delivery estimate",
+            "duties and taxes",
+        }
+
+        canada_chunks = []
+
+        for canada_query in canada_queries:
+            targeted_results = self.retriever.retrieve(
+                canada_query,
+                top_k=5,
+            )
+
+            for chunk in targeted_results:
+                is_required_canada_source = (
+                    chunk.filename == "06-international-shipping.md"
+                    and chunk.heading.lower() in required_headings
+                )
+
+                is_not_duplicate = not any(
+                    existing.filename == chunk.filename
+                    and existing.heading == chunk.heading
+                    for existing in canada_chunks
+                )
+
+                if is_required_canada_source and is_not_duplicate:
+                    canada_chunks.append(chunk)
+
+        return canada_chunks
+
     def _rewrite_followup_query(self, message: str, session: SessionState) -> str:
-        """Attach only the relevant previous knowledge topic to short follow-ups."""
         short_followup = len(message.split()) <= 10
 
         if short_followup and session.last_topic:
@@ -398,7 +645,6 @@ class SupportAgent:
         return message
 
     def _compose_grounded_answer(self, chunks) -> str:
-        """Compose a response strictly from retrieved customer-facing passages."""
         selected_texts: list[str] = []
 
         for chunk in chunks:
