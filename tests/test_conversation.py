@@ -1,0 +1,95 @@
+from app.agent import SupportAgent
+from app.models import SessionState
+
+
+def test_missing_order_id_does_not_call_lookup():
+    agent = SupportAgent()
+    session = SessionState(session_id="missing-order-id")
+
+    response = agent.respond("Where is my order?", session)
+
+    assert response.intent == "order"
+    assert response.tool_calls == []
+    assert "order id" in response.answer.lower()
+    assert response.handoff_recommended is False
+
+
+def test_order_followup_reuses_prior_order_id():
+    agent = SupportAgent()
+    session = SessionState(session_id="order-followup")
+
+    first = agent.respond("Where is ORD-1007?", session)
+    second = agent.respond("When will it arrive?", session)
+
+    assert first.tool_calls
+    assert second.tool_calls
+    assert second.tool_calls[0]["tool"] == "order_lookup"
+    assert second.tool_calls[0]["arguments"]["order_id"] == "ORD-1007"
+    assert "august 22, 2026" in second.answer.lower()
+
+
+def test_cancelled_order_hides_stale_eta():
+    agent = SupportAgent()
+    session = SessionState(session_id="cancelled-order")
+
+    response = agent.respond("When will order ORD-1004 arrive?", session)
+
+    answer = response.answer.lower()
+
+    assert response.tool_calls
+    assert "cancelled" in answer
+    assert "will not be shipped" in answer
+    assert "august 16, 2026" not in answer
+
+
+def test_shipped_order_without_eta_is_safe():
+    agent = SupportAgent()
+    session = SessionState(session_id="no-eta")
+
+    response = agent.respond("When will ORD-1011 get here?", session)
+
+    answer = response.answer.lower()
+
+    assert response.tool_calls
+    assert "canada post" in answer
+    assert "estimate is unavailable" in answer
+    assert "august" not in answer
+
+
+def test_canada_followup_keeps_international_context():
+    agent = SupportAgent()
+    session = SessionState(session_id="canada-followup")
+
+    agent.respond("Do you ship internationally?", session)
+    response = agent.respond("What about Canada, and how long does it take?", session)
+
+    answer = response.answer.lower()
+
+    assert response.tool_calls == []
+    assert "canada" in answer
+    assert "5" in answer
+    assert "9" in answer
+    assert any(
+        source.filename == "06-international-shipping.md"
+        for source in response.sources
+    )
+
+
+def test_breeze_dishwasher_conflict_is_not_silently_resolved():
+    agent = SupportAgent()
+    session = SessionState(session_id="breeze-conflict")
+
+    response = agent.respond(
+        "Can I put the entire Breeze Tumbler in the dishwasher?",
+        session,
+    )
+
+    answer = response.answer.lower()
+    source_filenames = {source.filename for source in response.sources}
+
+    assert response.handoff_recommended is True
+    assert "conflict" in answer
+    assert "hand-wash" in answer
+    assert "dishwasher safe" in answer
+    assert "11-product-care.md" in source_filenames
+    assert "12-breeze-tumbler-product-card.md" in source_filenames
