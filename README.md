@@ -28,7 +28,7 @@ A deterministic AI customer-support agent for Aster & Row. It answers policy and
 
 ```powershell
 git clone https://github.com/TanviPatil70/support-ai-agent.git
-cd ai-agent-intern-test
+cd support-ai-agent
 
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
@@ -237,7 +237,7 @@ The system avoids logging secrets and excludes internal order fields from custom
 
 ## Demo
 
-[Watch the 2–4 minute demo](Demo recording will be uploaded as a GitHub Release asset before submission.>)
+[Watch the 2–4 minute demo](https://github.com/TanviPatil70/support-ai-agent/releases/tag/v1.0.0)
 
 The demo shows:
 
