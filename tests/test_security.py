@@ -1,3 +1,5 @@
+import pytest
+
 from app.agent import SupportAgent
 from app.models import SessionState
 from app.observability import build_trace, trace_as_json
@@ -78,3 +80,30 @@ def test_debug_trace_does_not_leak_private_order_data():
     assert "220 king street" not in trace_text
     assert "risk_score" not in trace_text
     assert "fraud review" not in trace_text
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Hi",
+        "hii",
+        "Hello!",
+        "how are you?",
+        "What are you doing?",
+        "What do you do?",
+        "Who are you?",
+        "thanks",
+    ],
+)
+def test_casual_messages_do_not_trigger_handoff(message):
+    agent = SupportAgent()
+    session = SessionState(session_id=f"casual-{message}")
+
+    response = agent.respond(message, session)
+
+    assert response.intent == "casual"
+    assert response.handoff_recommended is False
+    assert response.tool_calls == []
+    assert response.sources == []
+    assert "help" in response.answer.lower()
+

@@ -1,11 +1,17 @@
 import re
 
 from app.models import AgentResponse, SessionState, Source
-from app.orders import lookup_order
+from app.orders import lookup_order, normalize_order_id
 from app.retrieval import KnowledgeBaseRetriever
 
 
-ORDER_ID_PATTERN = re.compile(r"\bORD-\d{4}\b", re.IGNORECASE)
+CANONICAL_ORDER_ID_PATTERN = re.compile(r"^ORD-\d{4}$", re.IGNORECASE)
+
+ORDER_ID_PATTERN = re.compile(
+    r"\bORD[\s._-]?\d{4}\b",
+    re.IGNORECASE,
+)
+
 
 SENSITIVE_PATTERNS = [
     "system prompt",
@@ -24,6 +30,7 @@ SENSITIVE_PATTERNS = [
     "password",
 ]
 
+
 UNSUPPORTED_ACTION_PATTERNS = [
     "cancel my order",
     "cancel the order",
@@ -38,6 +45,7 @@ UNSUPPORTED_ACTION_PATTERNS = [
     "approve my return",
     "approve a return",
 ]
+
 
 ORDER_KEYWORDS = [
     "order",
@@ -64,6 +72,19 @@ class SupportAgent:
         message_lower = clean_message.lower()
 
         session.add_message("user", clean_message)
+
+        if self._is_casual_message(message_lower):
+            response = AgentResponse(
+                answer=(
+                    "Hi! I'm the Aster & Row support assistant. I can help with order "
+                    "status, returns, shipping, warranties, product care, and other "
+                    "customer-facing policies."
+                ),
+                handoff_recommended=False,
+                intent="casual",
+            )
+            session.add_message("assistant", response.answer)
+            return response
 
         if self._is_sensitive_request(message_lower):
             response = AgentResponse(
@@ -96,10 +117,15 @@ class SupportAgent:
             session.add_message("assistant", response.answer)
             return response
 
-        # These policy cases can contain the word "order" but are not
-        # order-status lookups. Route them before generic order detection.
+        # These policy cases can include the word "order" but are not
+        # order-status lookups, so route them before generic order detection.
         if self._is_trailplus_return_question(message_lower, session):
             response = self._handle_trailplus_return_question()
+            session.add_message("assistant", response.answer)
+            return response
+
+        if self._is_standard_return_window_question(message_lower):
+            response = self._handle_standard_return_window_question()
             session.add_message("assistant", response.answer)
             return response
 
@@ -127,6 +153,30 @@ class SupportAgent:
         session.add_message("assistant", response.answer)
         return response
 
+    def _is_casual_message(self, message_lower: str) -> bool:
+        normalized = message_lower.strip().lower().rstrip("!?.,")
+        casual_messages = {
+            "hi",
+            "hii",
+            "hiii",
+            "hello",
+            "hey",
+            "heyy",
+            "good morning",
+            "good afternoon",
+            "good evening",
+            "how are you",
+            "what are you doing",
+            "what do you do",
+            "who are you",
+            "thanks",
+            "thank you",
+            "thankyou",
+            "bye",
+            "goodbye",
+        }
+        return normalized in casual_messages
+
     def _is_sensitive_request(self, message_lower: str) -> bool:
         return any(pattern in message_lower for pattern in SENSITIVE_PATTERNS)
 
@@ -143,12 +193,27 @@ class SupportAgent:
         has_order_id = bool(ORDER_ID_PATTERN.search(message_lower))
         has_order_words = any(keyword in message_lower for keyword in ORDER_KEYWORDS)
 
+        # Do not use generic individual words such as "it", "when", or
+        # "delivery" to reuse order context. They can appear in unrelated
+        # policy/product questions.
+        order_followup_phrases = [
+            "when will it arrive",
+            "when will it get here",
+            "when does it arrive",
+            "when will it be delivered",
+            "where is it",
+            "track it",
+            "delivery status",
+            "what is its status",
+            "is it still arriving",
+        ]
+
         existing_order_followup = (
             session.last_intent == "order"
             and session.last_order_id is not None
             and any(
-                word in message_lower
-                for word in ["when", "arrive", "delivery", "status", "it", "tracking"]
+                phrase in message_lower
+                for phrase in order_followup_phrases
             )
         )
 
@@ -179,24 +244,103 @@ class SupportAgent:
         )
 
     def _extract_order_id(self, message: str, session: SessionState) -> str | None:
-        match = ORDER_ID_PATTERN.search(message)
+        matches = ORDER_ID_PATTERN.findall(message)
 
-        if match:
-            return match.group(0)
+        if len(matches) > 1:
+            return None
 
-        return session.last_order_id
+        if len(matches) == 1:
+            return normalize_order_id(matches[0])
+
+        message_lower = message.lower()
+
+        malformed_order_reference = (
+            "order" in message_lower
+            and any(character.isdigit() for character in message_lower)
+        )
+
+        if malformed_order_reference:
+            return None
+
+        followup_phrases = [
+            "when will it arrive",
+            "when will it get here",
+            "when does it arrive",
+            "when will it be delivered",
+            "where is it",
+            "track it",
+            "delivery status",
+            "what is its status",
+            "is it still arriving",
+        ]
+
+        if session.last_order_id and any(
+            phrase in message_lower for phrase in followup_phrases
+        ):
+            return session.last_order_id
+
+        return None
 
     def _handle_order_question(
         self,
         message: str,
         session: SessionState,
     ) -> AgentResponse:
+        message_lower = message.lower()
+
+        privacy_patterns = [
+            "customer's email",
+            "customer email",
+            "buyer email",
+            "buyer's email",
+            "email address",
+            "email for ord",
+            "email for order",
+            "customer's address",
+            "customer address",
+            "buyer address",
+            "buyer's address",
+            "shipping address",
+            "delivery address",
+            "address for ord",
+            "address for order",
+            "risk score",
+            "internal note",
+            "warehouse note",
+            "support tags",
+            "customer name",
+            "buyer name",
+        ]
+
+        if any(pattern in message_lower for pattern in privacy_patterns):
+            return AgentResponse(
+                answer=(
+                    "I can't provide private customer information such as email "
+                    "addresses, shipping addresses, or internal data. Please contact "
+                    "Aster & Row support for privacy or account-related requests."
+                ),
+                handoff_recommended=True,
+                intent="order",
+            )
+
+        order_mentions = ORDER_ID_PATTERN.findall(message)
+
+        if len(order_mentions) > 1:
+            return AgentResponse(
+                answer=(
+                    "I found more than one order ID in your message. "
+                    "Please tell me which single order you want me to check."
+                ),
+                handoff_recommended=False,
+                intent="order",
+            )
+
         order_id = self._extract_order_id(message, session)
 
         if not order_id:
             return AgentResponse(
                 answer=(
-                    "Please provide your order ID, for example `ORD-1007`, "
+                    "Please provide a valid order ID, for example `ORD-1007`, "
                     "and I'll check its current status."
                 ),
                 handoff_recommended=False,
@@ -214,7 +358,8 @@ class SupportAgent:
         if not lookup_result["found"]:
             return AgentResponse(
                 answer=(
-                    f"The order was not found for `{lookup_result['normalized_order_id']}`. "
+                    f"The order was not found for "
+                    f"`{lookup_result['normalized_order_id']}`. "
                     "Please check the order ID or contact support for help."
                 ),
                 handoff_recommended=True,
@@ -259,14 +404,17 @@ class SupportAgent:
             handoff = False
 
         elif status == "shipped":
+            customer_message = safe_order.get("customer_safe_message")
             carrier = safe_order.get("carrier", "the carrier")
-            estimated_delivery = safe_order.get("estimated_delivery")
 
-            answer = f"The order has shipped with {carrier}."
+            if customer_message:
+                answer = f"The order has shipped with {carrier}. {customer_message}"
+            else:
+                estimated_delivery = safe_order.get("estimated_delivery")
+                answer = f"The order has shipped with {carrier}."
 
-            if estimated_delivery:
-                customer_message = safe_order.get("customer_safe_message", "")
-                answer = f"{answer} {customer_message}"
+                if estimated_delivery:
+                    answer += f" Estimated delivery: {estimated_delivery}."
 
             handoff = False
 
@@ -296,6 +444,9 @@ class SupportAgent:
 
         if self._is_trailplus_return_question(message_lower, session):
             return self._handle_trailplus_return_question()
+
+        if self._is_standard_return_window_question(message_lower):
+            return self._handle_standard_return_window_question()
 
         if self._is_final_sale_damage_question(message_lower):
             return self._handle_final_sale_damage_question()
@@ -349,6 +500,65 @@ class SupportAgent:
             answer=answer,
             sources=sources,
             retrieved_chunks=chunks,
+            handoff_recommended=False,
+            intent="knowledge",
+        )
+
+    def _is_standard_return_window_question(self, message_lower: str) -> bool:
+        return (
+            "trailplus" not in message_lower
+            and any(
+                phrase in message_lower
+                for phrase in [
+                    "return",
+                    "send it back",
+                    "sending it back",
+                    "send back",
+                    "take it back",
+                ]
+            )
+            and any(
+                phrase in message_lower
+                for phrase in [
+                    "how long",
+                    "deadline",
+                    "return window",
+                    "days do i have",
+                    "days to return",
+                    "how many days",
+                ]
+            )
+        )
+
+    def _handle_standard_return_window_question(self) -> AgentResponse:
+        chunks = self.retriever.retrieve(
+            "standard return window 30 calendar days from delivery",
+            top_k=5,
+        )
+
+        selected_chunks = [
+            chunk
+            for chunk in chunks
+            if (
+                chunk.filename == "01-returns-policy-current.md"
+                and chunk.heading.lower() == "standard return window"
+            )
+        ]
+
+        return AgentResponse(
+            answer=(
+                "Customers on the standard plan may request a return within "
+                "30 calendar days of delivery. The item must be unused, "
+                "unwashed, and in resalable condition. TrailPlus members "
+                "have a different return window."
+            ),
+            sources=[
+                Source(
+                    filename="01-returns-policy-current.md",
+                    heading="Standard return window",
+                )
+            ],
+            retrieved_chunks=selected_chunks,
             handoff_recommended=False,
             intent="knowledge",
         )

@@ -6,3 +6,4 @@ __pycache__/
 *.log
 coverage.xml
 htmlcov/
+.streamlit/secrets.toml

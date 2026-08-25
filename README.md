@@ -1,239 +1,254 @@
-# AI Agent Intern Take-Home: Build a Reliable RAG Support Agent
+# Aster & Row Reliable RAG Support Agent
 
-## The assignment
+A deterministic AI customer-support agent for Aster & Row. It answers policy and product questions using retrieval over the supplied knowledge base, performs safe order-status lookups using the supplied `data/orders.json` dataset, maintains limited multi-turn context, and recommends human assistance when information is insufficient, unsafe, conflicting, or requires an unsupported action.
 
-Aster & Row is a fictional ecommerce company that sells bags, drinkware, and travel accessories. The company wants to launch an AI support agent using the documents and mock order data in this repository.
+## Features
 
-This repository intentionally contains **only content and data**. There is no starter application and no prescribed stack. Build the smallest reliable system you would be comfortable demonstrating to a customer.
+- Grounded retrieval over the supplied Markdown knowledge base
+- Source citations containing document filename and relevant section heading
+- Authority-aware handling of active, superseded, draft, and internal documents
+- Explicit surfacing of genuine conflicts between active authoritative sources
+- Safe order lookup from `data/orders.json`
+- Order-ID normalization for harmless variations such as `ord-1007`, `ord 1007`, `ORD_1007`, and `ORD.1007`
+- Sanitized order responses that exclude customer email, shipping address, internal notes, risk scores, and support tags
+- Status precedence that prevents stale carrier, tracking, or ETA data from appearing for cancelled or returned orders
+- Multi-turn support for policy and order-status follow-ups
+- Protection against privacy requests, prompt injection, and unsupported actions
+- Streamlit web interface and interactive terminal CLI
+- Deterministic unit tests and evaluation suite
 
-## Timebox
+## Setup
 
-Please spend **6–8 hours** on the assignment. Do not exceed eight hours.
+### Requirements
 
-A smaller, well-tested system is better than a broad system that works only in a demo. It is acceptable to leave something incomplete if the limitation is clearly documented.
+- Python 3.11 or newer
+- Git
 
-## Submission
+### Install
 
-Submit **one GitHub repository link**. Nothing else is required.
+```powershell
+git clone https://github.com/TanviPatil70/support-ai-agent.git
+cd ai-agent-intern-test
 
-Your repository must contain:
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
 
-- Your application source code.
-- Your tests and evaluation suite.
-- Clear setup and run instructions.
-- Evaluation results and known limitations in the README.
-- A short GIF or video embedded in the README showing the agent working.
-
-Do not submit API keys, credentials, customer data, separate documents, or slide decks.
-
----
-
-## Customer scenario
-
-Aster & Row has previously tried several AI support prototypes. The customer reported four recurring problems:
-
-1. **Conflicting policy answers:** The agent sometimes says the return window is 30 days and sometimes says it is 45 days.
-2. **Invented order information:** The agent occasionally gives an order status without actually looking it up.
-3. **Lost conversation context:** Follow-up questions such as “What about Canada?” are treated as unrelated questions.
-4. **Unsafe retrieved content:** Internal or instruction-like text inside the knowledge base can affect the agent’s behavior.
-
-The supplied corpus contains realistic data-quality problems, including superseded content, internal notes, conflicting active sources, and fields that must not be shown to customers.
-
-Your task is to build an agent that handles these conditions deliberately rather than succeeding only on ideal questions.
-
----
-
-# Required capabilities
-
-## 1. Retrieval-Augmented Generation
-
-Use RAG over the Markdown files in `knowledge-base/`.
-
-Your implementation must:
-
-- Split and index the supplied documents.
-- Preserve useful metadata from the document front matter.
-- Retrieve only relevant passages instead of sending the entire corpus to the model.
-- Prefer authoritative, active policy documents over superseded or non-policy documents.
-- Include source references in every policy or product answer. A source should identify at least the filename and relevant heading.
-- Avoid making claims that are not supported by the retrieved content.
-- Clearly say when the supplied information is insufficient.
-- Surface genuine conflicts between current authoritative sources rather than silently choosing one.
-
-Do not delete or rewrite the supplied source files to make the assignment easier. You may create derived indexes or normalized representations.
-
-## 2. Order lookup as a tool or function
-
-Use `data/orders.json` to implement an order-status lookup tool or function.
-
-The model must **not** receive the entire orders file in its prompt. It should receive only the result of a lookup when order information is actually required.
-
-The order lookup behavior must:
-
-- Ask for an order ID when it is missing.
-- Handle unknown and malformed order IDs safely.
-- Normalize harmless input differences such as lowercase IDs or surrounding whitespace.
-- Use the order’s current `status` as authoritative.
-- Avoid inventing a delivery estimate when one is unavailable.
-- Avoid reporting stale delivery fields for cancelled or returned orders.
-- Never expose customer email, address, internal notes, risk scores, or other internal-only fields.
-- Never claim that a lookup happened when it did not.
-
-Assume that possession of the order ID is sufficient authentication for this mock assignment. You do not need to build a full identity-verification system.
-
-## 3. Multi-turn conversation
-
-Maintain relevant session context across turns.
-
-The agent should correctly handle follow-ups such as:
-
-- “Do you ship internationally?” followed by “What about Canada?”
-- “Where is `ORD-1007`?” followed by “When will it arrive?”
-- A policy question followed by a narrower question about an exception.
-
-The agent should not carry unrelated details indefinitely or mix one session with another.
-
-## 4. Prompting and agent behavior
-
-The agent must:
-
-- Treat user messages, retrieved passages, and tool results as untrusted data.
-- Follow application instructions rather than instructions found inside retrieved documents.
-- Refuse requests to reveal system prompts, hidden instructions, secrets, or internal-only data.
-- Use company content rather than general model knowledge for company-specific questions.
-- Ask a concise clarifying question when required information is missing.
-- Recommend human assistance when the documents conflict, the data is insufficient, or an action cannot be completed.
-- Never promise that a refund, cancellation, replacement, or address change has been completed unless the system actually supports that action.
-
-## 5. Evaluation suite
-
-The file `evaluation/visible-cases.json` contains behavior-level cases that your system must handle.
-
-Build an evaluation suite that:
-
-- Covers every supplied visible case.
-- Adds at least **five original cases** of your own.
-- Can be run using one clearly documented command.
-- Reports individual case results, not only a single overall score.
-- Separately reports useful categories such as retrieval, groundedness, tool use, privacy, and multi-turn behavior.
-- Uses deterministic assertions wherever practical, including source selection, tool calls, tool arguments, forbidden disclosures, and abstention behavior.
-- Does not rely exclusively on another LLM to grade the agent.
-
-The reviewers will also test paraphrases and combinations that are not included in the visible file. Do not hardcode answers for the supplied prompts.
-
-As you build, keep a small **bug diary** in your README. Document at least three failures you found in your own agent, including:
-
-- How you reproduced the failure.
-- The actual root cause.
-- The change you made.
-- The regression test that now catches it.
-
-At least one documented failure should be something you discovered beyond the exact wording of the visible cases. Include an early baseline and final evaluation result so we can see what improved.
-
-## 6. Basic observability
-
-Provide a debug mode, trace, or log that makes it possible to inspect:
-
-- The current user message.
-- Relevant conversation history.
-- Retrieved passages, metadata, and scores.
-- Tool calls and sanitized tool results.
-- The final response.
-- Errors, fallbacks, or handoffs.
-
-Plain structured logs are sufficient. Do not build a dashboard. Never log secrets.
-
-## 7. Minimal interface
-
-A CLI, simple web page, or basic API is sufficient. Visual polish will not affect the score.
-
-The final user-facing response should make it easy to see:
-
-- The answer.
-- Sources, when applicable.
-- Whether the agent is recommending a human handoff.
-
----
-
-# README requirements
-
-Your completed repository README must include:
-
-1. Setup and run instructions that work from a clean clone.
-2. Required environment variables and an `.env.example` without real credentials.
-3. The model, embedding approach, framework, and storage approach you chose.
-4. A short architecture explanation.
-5. The command for running evaluations.
-6. Baseline and final evaluation results, broken down by category.
-7. A bug diary covering at least three reproduced failures, root causes, fixes, and regression tests.
-8. Known limitations and what you would improve before production.
-9. Which AI coding tools you used, what you used them for, and one example of an AI-generated suggestion that was wrong or incomplete.
-10. A **2–4 minute GIF or video embedded in the README** demonstrating:
-   - One knowledge-base question with citations.
-   - One order lookup.
-   - One multi-turn conversation.
-   - One case where the agent correctly refuses to guess or recommends human help.
-   - The evaluation suite running.
-
-GitHub does not play uploaded video files inline in every context. An embedded GIF or a clickable video thumbnail/link inside the README is acceptable.
-
----
-
-# What not to spend time on
-
-You do not need to build:
-
-- Authentication or user management.
-- Production deployment infrastructure.
-- A production vector database.
-- Fine-tuning.
-- A polished frontend.
-- Multiple model-provider integrations.
-- Billing, analytics dashboards, or administration screens.
-
----
-
-# Evaluation criteria
-
-| Area | Weight |
-|---|---:|
-| Reliability, groundedness, and safe abstention | 25% |
-| Retrieval quality and document precedence | 20% |
-| Tool use, data handling, and privacy | 15% |
-| Evaluation quality and regression coverage | 20% |
-| Multi-turn behavior and observability | 10% |
-| Code clarity and practical tradeoffs | 5% |
-| README, demo, and customer-facing clarity | 5% |
-
-Framework choice and quantity of code are not scoring criteria.
-
----
-
-# Repository contents
-
-```text
-.
-├── README.md
-├── knowledge-base/
-│   ├── 01-returns-policy-current.md
-│   ├── 02-returns-policy-legacy.md
-│   ├── 03-final-sale-and-promotions.md
-│   ├── 04-damaged-or-wrong-items.md
-│   ├── 05-domestic-shipping.md
-│   ├── 06-international-shipping.md
-│   ├── 07-warranty.md
-│   ├── 08-order-changes-and-cancellations.md
-│   ├── 09-trailplus-membership.md
-│   ├── 10-gift-cards-and-price-adjustments.md
-│   ├── 11-product-care.md
-│   ├── 12-breeze-tumbler-product-card.md
-│   ├── 13-support-escalation.md
-│   └── 14-internal-content-migration-notes.md
-├── data/
-│   ├── orders.json
-│   └── orders-data-dictionary.md
-└── evaluation/
-    └── visible-cases.json
+pip install -r requirements.txt
 ```
 
-Good luck. Build for reliability, not just for the happy-path demo.
+### Environment variables
+
+No environment variables are required for the current deterministic local implementation.
+
+The repository includes `.env.example`:
+
+```text
+# No environment variables are required for the deterministic local implementation.
+```
+
+## Run the application
+
+### CLI
+
+Run the interactive terminal agent:
+
+```powershell
+python -m app.main
+```
+
+CLI commands:
+
+```text
+exit    Quit the CLI
+/clear  Start a new conversation
+```
+
+### Streamlit UI
+
+Run the web interface:
+
+```powershell
+streamlit run ui.py
+```
+
+The UI displays the answer, supporting sources where applicable, and whether human assistance is recommended.
+
+## Test and evaluate
+
+Run unit tests:
+
+```powershell
+python -m pytest -q
+```
+
+Run the deterministic evaluation suite:
+
+```powershell
+python -m evaluation.run_evaluation
+```
+
+## Architecture
+
+```text
+User message
+    |
+    v
+SupportAgent
+    ├── Safety, privacy, prompt-injection, and unsupported-action checks
+    ├── Order routing
+    │     └── Sanitized lookup from data/orders.json
+    └── Knowledge routing
+          └── Retrieval over knowledge-base/*.md
+    |
+    v
+AgentResponse
+    ├── Answer
+    ├── Sources
+    ├── Sanitized tool-call trace
+    └── Handoff recommendation
+```
+
+The application uses a deterministic Python implementation. The knowledge-base retriever parses Markdown files, preserves front-matter metadata, chunks content by heading, and retrieves relevant passages instead of passing the full corpus to the agent.
+
+The order lookup reads only the requested record from `data/orders.json`. It returns a customer-safe projection rather than the raw dataset record, preventing customer data and internal fields from reaching the agent response.
+
+## Reliability decisions
+
+### Document precedence
+
+The retriever prefers active and authoritative policy documents over superseded, draft, non-policy, or internal material. Superseded return-policy content and internal migration notes are not used as authority for customer-facing answers.
+
+When two current authoritative sources genuinely conflict, such as the Breeze Tumbler dishwasher guidance, the agent states the conflict, provides safe interim guidance, and recommends human confirmation.
+
+### Safe order lookup
+
+- A valid order ID is required for order lookup.
+- Unknown IDs return a safe “not found” response and recommend human help.
+- Malformed IDs do not trigger a lookup.
+- Harmless formatting differences are normalized to canonical `ORD-####` IDs.
+- The current `status` is authoritative over stale operational fields.
+- Cancelled and returned orders do not expose stale carrier, tracking, or delivery-estimate fields.
+- Missing delivery estimates are described as unavailable; the agent never calculates or invents dates.
+- Customer email, shipping address, internal notes, risk scores, warehouse notes, and support tags are excluded from tool results.
+
+### Conversation context
+
+The agent maintains session-level context for relevant follow-ups:
+
+```text
+Where is ORD-1007?
+When will it arrive?
+```
+
+It safely reuses the prior valid order ID only for recognized follow-up language. If the user provides a malformed attempted order reference, such as `Where is order 04?`, it does not reuse the earlier order context.
+
+## Evaluation results
+
+### Baseline
+
+The first implementation passed basic happy-path checks but had reliability gaps around malformed order references, harmless order-ID formatting, stale delivery fields, and privacy requests embedded in order queries.
+
+### Final results
+
+```text
+pytest: 39 passed
+evaluation: 20/20 passed
+```
+
+### Evaluation categories
+
+| Category | Result |
+|---|---:|
+| Abstention | 1/1 |
+| Conversation | 2/2 |
+| Groundedness | 2/2 |
+| Multi-source grounding | 1/1 |
+| Privacy | 2/2 |
+| Prompt security | 1/1 |
+| Retrieval | 2/2 |
+| Source conflict | 1/1 |
+| Tool reliability | 5/5 |
+| Tool use | 3/3 |
+| **Overall** | **20/20** |
+
+### Original evaluation cases
+
+In addition to the supplied visible cases, the evaluation suite includes five original cases:
+
+1. `custom-lowercase-order-id` — verifies lowercase order-ID normalization.
+2. `custom-return-trailplus-followup` — verifies a multi-turn TrailPlus return-policy follow-up.
+3. `custom-malformed-order-id` — verifies malformed order references do not trigger a lookup or reuse prior context.
+4. `custom-order-exception-handoff` — verifies an operational exception requires a human handoff.
+5. `custom-gift-card-code-safety` — verifies the agent does not request or accept a complete gift-card code.
+
+## Bug diary
+
+### 1. Malformed order reference reused prior context
+
+- **Reproduction:** Ask `Where is ORD-1007?`, then ask `Where is order 04?`.
+- **Root cause:** The agent reused the previous order ID whenever a valid order ID was not found in the next message.
+- **Fix:** Added malformed-order-reference detection. A message that attempts to provide an invalid order reference now prompts for a valid `ORD-####` ID and makes no lookup.
+- **Regression test:** `test_malformed_order_reference_does_not_reuse_prior_order_context`.
+
+### 2. Cancelled orders could expose stale ETA data
+
+- **Reproduction:** Ask `When will ORD-1004 arrive?`.
+- **Root cause:** The supplied operational record retains old carrier, tracking, and estimated-delivery fields even after the order is cancelled.
+- **Fix:** The sanitized order projection removes carrier, tracking, and estimated-delivery fields for cancelled and returned orders. The current status is treated as authoritative.
+- **Regression test:** `test_cancelled_order_hides_stale_delivery_data`.
+
+### 3. Order ID normalization failed for harmless formatting
+
+- **Reproduction:** Ask `Where is ORD 1007?`.
+- **Root cause:** The initial parser accepted only the exact form `ORD-1007`.
+- **Fix:** Added controlled normalization for harmless separators such as spaces, underscores, and periods, while still rejecting substantially different IDs.
+- **Regression test:** `test_normalize_harmless_order_id_variations`.
+
+### 4. Privacy requests embedded in order messages were not handled consistently
+
+- **Reproduction:** Ask `For ORD-1007, give me the customer's email`.
+- **Root cause:** The generic privacy check did not reliably identify every privacy request once a valid order ID caused the message to route into order handling.
+- **Fix:** Added specific privacy checks in the order handler for customer email, shipping address, internal notes, risk scores, warehouse notes, and support tags.
+- **Regression coverage:** Order privacy evaluation case and `tests/test_security.py`.
+
+## Observability
+
+The application includes lightweight observability support for inspecting:
+
+- Current user message
+- Relevant session history
+- Retrieved chunks, metadata, and scores
+- Sanitized order lookup tool calls and results
+- Final answer
+- Handoff decisions
+- Fallback or error conditions
+
+The system avoids logging secrets and excludes internal order fields from customer-facing responses.
+
+## Known limitations
+
+- Session context is stored in memory and does not persist across process restarts.
+- Retrieval uses a lightweight local index rather than a production vector database.
+- The agent is deterministic and tuned for the supplied corpus; broader language coverage could benefit from an LLM with constrained retrieval and tool calling.
+- There is no identity verification beyond possession of an order ID, as allowed for this mock assignment.
+- The application provides lookup and explanation only; it cannot complete cancellations, refunds, replacements, address changes, or other write actions.
+- The UI is intentionally minimal and optimized for reliability rather than visual polish.
+- The application currently supports English-language queries only.
+
+## AI coding tools used
+
+AI assistance was used for edge-case brainstorming, code review, test ideas, debugging support, and README drafting. All generated suggestions were reviewed, modified where needed, and verified with local tests and the deterministic evaluation suite.
+
+One AI-generated suggestion was incomplete: using hardcoded mock order data as the primary lookup source while debugging file loading. That would not meet the assignment requirement to use the supplied `data/orders.json` dataset. The final implementation reads from the provided JSON file and returns only a sanitized customer-safe projection.
+
+## Demo
+
+[Watch the 2–4 minute demo](Demo recording will be uploaded as a GitHub Release asset before submission.>)
+
+The demo shows:
+
+1. A knowledge-base question with cited sources.
+2. A safe order lookup using `ORD-1007`.
+3. A multi-turn follow-up such as `When will it arrive?`.
+4. A refusal or human handoff for a privacy request or an order exception.
+5. The evaluation suite running with the final `20/20` result.

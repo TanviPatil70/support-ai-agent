@@ -7,7 +7,14 @@ from typing import Any
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 ORDERS_PATH = PROJECT_ROOT / "data" / "orders.json"
 
-ORDER_ID_PATTERN = re.compile(r"^ORD-\d{4}$", re.IGNORECASE)
+
+CANONICAL_ORDER_ID_PATTERN = re.compile(r"^ORD-\d{4}$", re.IGNORECASE)
+
+ORDER_ID_IN_TEXT_PATTERN = re.compile(
+    r"\bORD[\s._-]?(\d{4})\b",
+    re.IGNORECASE,
+)
+
 
 SAFE_FIELDS = {
     "order_id",
@@ -26,8 +33,25 @@ SAFE_FIELDS = {
 
 
 def normalize_order_id(raw_order_id: str) -> str:
-    """Normalize harmless user formatting differences."""
-    return raw_order_id.strip().upper()
+    """
+    Normalize harmless user formatting differences.
+    
+    Accepted examples:
+    - ORD-1007
+    - ord-1007
+    - ORD 1007
+    - ORD_1007
+    - ORD.1007
+    - surrounding whitespace/punctuation
+    """
+    cleaned = raw_order_id.strip().upper()
+
+    match = ORDER_ID_IN_TEXT_PATTERN.fullmatch(cleaned)
+
+    if match:
+        return f"ORD-{match.group(1)}"
+
+    return cleaned
 
 
 def load_orders() -> list[dict[str, Any]]:
@@ -69,7 +93,7 @@ def lookup_order(raw_order_id: str) -> dict[str, Any]:
     """
     normalized_order_id = normalize_order_id(raw_order_id)
 
-    if not ORDER_ID_PATTERN.fullmatch(normalized_order_id):
+    if not CANONICAL_ORDER_ID_PATTERN.fullmatch(normalized_order_id):
         return {
             "found": False,
             "reason": "malformed_order_id",

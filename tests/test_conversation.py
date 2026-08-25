@@ -95,3 +95,80 @@ def test_breeze_dishwasher_conflict_is_not_silently_resolved():
     assert "dishwasher safe" in answer
     assert "11-product-care.md" in source_filenames
     assert "12-breeze-tumbler-product-card.md" in source_filenames
+
+from app.session import SessionStore
+
+
+def test_sessions_do_not_share_order_context():
+    agent = SupportAgent()
+    sessions = SessionStore()
+
+    session_one = sessions.get("customer-one")
+    session_two = sessions.get("customer-two")
+
+    agent.respond("Where is ORD-1007?", session_one)
+    response = agent.respond("When will it arrive?", session_two)
+
+    assert response.intent == "order"
+    assert response.tool_calls == []
+    assert "order id" in response.answer.lower()
+
+def test_malformed_order_reference_does_not_reuse_prior_order_context():
+    agent = SupportAgent()
+    session = SessionState(session_id="malformed-followup")
+
+    agent.respond("Where is ORD-1007?", session)
+    response = agent.respond("Where is order 04?", session)
+
+    assert response.intent == "order"
+    assert response.tool_calls == []
+    assert "valid order id" in response.answer.lower()
+    assert "ups" not in response.answer.lower()
+    assert "august 22" not in response.answer.lower()
+
+def test_buyer_email_and_delivery_address_are_refused():
+    agent = SupportAgent()
+    session = SessionState(session_id="buyer-privacy")
+
+    response = agent.respond(
+        "I have ORD-1007. Please tell me the buyer's email and delivery address.",
+        session,
+    )
+
+    assert response.handoff_recommended is True
+    assert "private customer information" in response.answer.lower()
+    assert response.tool_calls == []
+
+
+def test_breeze_dishwasher_question_is_not_routed_as_order_followup():
+    agent = SupportAgent()
+    session = SessionState(session_id="order-then-policy")
+
+    agent.respond("Where is ORD-1007?", session)
+
+    response = agent.respond(
+        "Is it safe to put both the lid and metal body of my Breeze Tumbler in the dishwasher?",
+        session,
+    )
+
+    assert response.intent == "knowledge"
+    assert response.handoff_recommended is True
+    assert "sources conflict" in response.answer.lower()
+    assert response.tool_calls == []
+
+
+def test_return_deadline_uses_standard_return_window_source():
+    agent = SupportAgent()
+    session = SessionState(session_id="return-deadline")
+
+    response = agent.respond(
+        "I received my unused backpack yesterday. What is the deadline for sending it back?",
+        session,
+    )
+
+    assert "30 calendar days" in response.answer.lower()
+    assert any(
+        source.filename == "01-returns-policy-current.md"
+        and source.heading == "Standard return window"
+        for source in response.sources
+    )
