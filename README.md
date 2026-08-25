@@ -235,12 +235,6 @@ The system avoids logging secrets and excludes internal order fields from custom
 - The UI is intentionally minimal and optimized for reliability rather than visual polish.
 - The application currently supports English-language queries only.
 
-## AI coding tools used
-
-AI assistance was used for edge-case brainstorming, code review, test ideas, debugging support, and README drafting. All generated suggestions were reviewed, modified where needed, and verified with local tests and the deterministic evaluation suite.
-
-One AI-generated suggestion was incomplete: using hardcoded mock order data as the primary lookup source while debugging file loading. That would not meet the assignment requirement to use the supplied `data/orders.json` dataset. The final implementation reads from the provided JSON file and returns only a sanitized customer-safe projection.
-
 ## Demo
 
 [Watch the 2–4 minute demo](Demo recording will be uploaded as a GitHub Release asset before submission.>)
