@@ -43,7 +43,7 @@ No environment variables are required for the current deterministic local implem
 The repository includes `.env.example`:
 
 ```text
-# No environment variables are required for the deterministic local implementation.
+DEBUG=false
 ```
 
 ## Run the application
